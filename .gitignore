@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-offline/
+.env
+.env.*
+.vercel/
+*.tsbuildinfo
+coverage/
+data/liveSnapshot.json
+data/backup_prev.json

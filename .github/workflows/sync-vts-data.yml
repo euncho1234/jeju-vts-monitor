@@ -1,0 +1,82 @@
+name: Jeju VTS 30-Min Auto Sync
+
+on:
+  schedule:
+    # Runs every 30 minutes 24/7 even when no user visits the site
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+    inputs:
+      force_sync:
+        description: 'Force refresh all sources ignoring intervals'
+        required: false
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: jeju-vts-data-live-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-vts-data:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main repository (sync scripts & seed)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install runtime dependencies
+        run: npm ci --omit=dev
+
+      - name: Checkout data-live branch into worktree
+        run: |
+          git fetch origin data-live:refs/remotes/origin/data-live 2>/dev/null || true
+          if git show-ref --verify --quiet refs/remotes/origin/data-live; then
+            git worktree add -B data-live ../data-live origin/data-live
+          else
+            mkdir -p ../data-live
+            git -C ../data-live init
+            git -C ../data-live checkout -b data-live
+            git -C ../data-live remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fi
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run 30-min VTS auto-sync (Port-MIS, KMA, KOMSA, KHOA, Weather, Observation & Accuracy Logs)
+        run: node scripts/sync-all.mjs
+        env:
+          LIVE_SNAPSHOT_PATH: ../data-live/liveSnapshot.json
+          BACKUP_SNAPSHOT_PATH: ../data-live/backup_prev.json
+          FORCE_SYNC: ${{ inputs.force_sync || 'false' }}
+          DATA_GO_KR_API_KEY: ${{ secrets.DATA_GO_KR_API_KEY }}
+          KMA_API_KEY: ${{ secrets.KMA_API_KEY }}
+          KOMSA_API_KEY: ${{ secrets.KOMSA_API_KEY }}
+          KHOA_API_KEY: ${{ secrets.KHOA_API_KEY }}
+
+      - name: Commit & push updated liveSnapshot.json and backup_prev.json to data-live branch
+        run: |
+          cd ../data-live
+          git config user.name "jeju-vts-bot"
+          git config user.email "jeju-vts-bot@users.noreply.github.com"
+          git add liveSnapshot.json
+          if [ -f backup_prev.json ]; then
+            git add backup_prev.json
+          fi
+          if git diff --cached --quiet; then
+            echo "No snapshot changes to commit."
+          else
+            git commit -m "chore(data): auto-sync VTS snapshot ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
+            git push origin data-live
+          fi
