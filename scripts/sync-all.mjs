@@ -42,13 +42,22 @@ if (backupPayload) {
 fs.writeFileSync(livePath, JSON.stringify(updated));
 
 const latestObs = updated.dailyObservationLogs?.[0];
+const tomorrowKst = new Date(Date.now() + 9 * 60 * 60 * 1000 + 86400000).toISOString().slice(0, 10);
+const tomorrowVoyageCount = updated.voyages.filter((v) =>
+  String(v.aprtfEtryptDt || '').startsWith(tomorrowKst),
+).length;
 console.log(
   JSON.stringify(
     {
       ok: true,
       changed,
       voyages: updated.voyages.length,
+      tomorrowKst,
+      tomorrowVoyageCount,
       portMisAutoOk: updated.portMisAutoSync?.lastOk,
+      vsslEtryndLinked: updated.vsslEtryndStatus?.linked,
+      vsslEtryndCount: updated.vsslEtryndStatus?.fetchedCount || 0,
+      vsslEtryndError: updated.vsslEtryndStatus?.errorMessage || '',
       kmaState: updated.kmaWarningStatus?.state,
       ferryLinked: updated.ferryStatus?.linked,
       tideLinked: updated.tideCurrentStatus?.linked,
