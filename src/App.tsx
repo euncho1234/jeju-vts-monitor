@@ -225,6 +225,7 @@ export function App() {
     readLocalJson<Record<string, SavedPeriodReportDraft>>(LS_SAVED_REPORTS, {}),
   );
   const [adminSecretRequired, setAdminSecretRequired] = useState<boolean>(false);
+  const [snapshotLoading, setSnapshotLoading] = useState<boolean>(true);
   const [statusBanner, setStatusBanner] = useState<string>('');
 
   const [activeTab, setActiveTab] = useState<PrimaryTab>('duty');
@@ -304,16 +305,31 @@ export function App() {
     }
   };
 
-  // Load live snapshot from Vercel API / data-live in background while showing immediate duty briefing
+  // Load live snapshot from Vercel API / data-live immediately with 1 automatic retry
   useEffect(() => {
-    fetch('/api/snapshot')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: ServerSnapshotResponse | null) => {
-        if (data) applyServerSnapshot(data);
-      })
-      .catch(() => {
-        // Fallback smoothly to bundled official snapshot
-      });
+    let active = true;
+    const loadSnapshot = async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await fetch('/api/snapshot');
+          if (res.ok) {
+            const data = (await res.json()) as ServerSnapshotResponse;
+            if (active && data) {
+              applyServerSnapshot(data);
+              break;
+            }
+          }
+        } catch {
+          // Retry once after short delay
+        }
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 800));
+      }
+      if (active) setSnapshotLoading(false);
+    };
+    loadSnapshot();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleRefreshLiveWeather = async () => {
@@ -782,6 +798,7 @@ export function App() {
             onRefreshAutoSync={handleRefreshAutoSync}
             onOpenHazmatResponse={handleOpenHazmatResponse}
             onOpenVesselHistory={handleOpenVesselHistory}
+            snapshotLoading={snapshotLoading}
           />
         )}
 

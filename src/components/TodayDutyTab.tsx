@@ -59,6 +59,7 @@ interface TodayDutyTabProps {
   onRefreshAutoSync: () => Promise<void>;
   onOpenHazmatResponse: (clsgn: string) => void;
   onOpenVesselHistory: (clsgn: string) => void;
+  snapshotLoading?: boolean;
 }
 
 const TARGET_LABEL: Record<SyncLogEntry['target'], string> = {
@@ -92,6 +93,7 @@ export function TodayDutyTab({
   onRefreshAutoSync,
   onOpenHazmatResponse,
   onOpenVesselHistory,
+  snapshotLoading = false,
 }: TodayDutyTabProps) {
   const [selectedTimelineId, setSelectedTimelineId] = useState<string>('');
   const [refreshingAll, setRefreshingAll] = useState(false);
@@ -173,8 +175,10 @@ export function TodayDutyTab({
     return 'normal';
   };
 
-  const autoSyncFailed = Boolean(portMisAutoSync?.configured && portMisAutoSync.lastAttemptAt && !portMisAutoSync.lastOk);
-  const isPortMisCritical = briefing.isLatestFallback || portMisFresh.isStale || autoSyncFailed;
+  const autoSyncFailed = Boolean(
+    !snapshotLoading && portMisAutoSync?.configured && portMisAutoSync.lastAttemptAt && !portMisAutoSync.lastOk,
+  );
+  const isPortMisCritical = !snapshotLoading && (briefing.isLatestFallback || portMisFresh.isStale || autoSyncFailed);
 
   const kmaBadgeClass =
     kmaWarningStatus?.state === '발효'
@@ -191,51 +195,61 @@ export function TodayDutyTab({
         aria-label="데이터 기준시각 및 당직 조건"
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <span className={`badge ${isPortMisCritical ? 'badge-red' : 'badge-green'}`}>
-            {isPortMisCritical ? <AlertOctagon size={12} /> : <CheckCircle2 size={12} />}
+          <span className={`badge ${snapshotLoading ? 'badge-neutral' : isPortMisCritical ? 'badge-red' : 'badge-green'}`}>
+            {snapshotLoading ? <RefreshCw size={12} /> : isPortMisCritical ? <AlertOctagon size={12} /> : <CheckCircle2 size={12} />}
             <span
               className="abbr-hint"
               title="해양수산부 항만운영정보시스템(30분 주기 자동 동기화 대상)"
             >
               Port-MIS
             </span>{' '}
-            {portMisFresh.timeLabel} · {portMisFresh.elapsedLabel}
-            {portMisAutoSync?.configured ? ` (${portMisAutoSync.intervalMinutes}분 주기)` : ' (자동 대기)'}
+            {snapshotLoading
+              ? '최신 데이터 불러오는 중...'
+              : `${portMisFresh.timeLabel} · ${portMisFresh.elapsedLabel}${
+                  portMisAutoSync?.configured ? ` (${portMisAutoSync.intervalMinutes}분 주기)` : ' (자동 대기)'
+                }`}
           </span>
 
-          <span className={`badge ${weatherFresh.isStale ? 'badge-amber' : 'badge-neutral'}`}>
-            <Waves size={12} /> 해양기상 {weatherFresh.timeLabel} · {weatherFresh.elapsedLabel}
+          <span className={`badge ${!snapshotLoading && weatherFresh.isStale ? 'badge-amber' : 'badge-neutral'}`}>
+            <Waves size={12} /> 해양기상{' '}
+            {snapshotLoading ? '확인 중...' : `${weatherFresh.timeLabel} · ${weatherFresh.elapsedLabel}`}
           </span>
 
           <span className={`badge ${kmaBadgeClass}`}>
             <CloudLightning size={12} /> 기상특보:{' '}
-            {kmaWarningStatus?.linked
-              ? `${kmaWarningStatus.state} · ${kmaFresh.timeLabel} (${kmaFresh.elapsedLabel})${
-                  kmaWarningStatus.errorMessage ? ' · 최근 갱신 실패' : ''
-                }`
-              : '미연동'}
+            {snapshotLoading
+              ? '확인 중...'
+              : kmaWarningStatus?.linked
+                ? `${kmaWarningStatus.state} · ${kmaFresh.timeLabel} (${kmaFresh.elapsedLabel})${
+                    kmaWarningStatus.errorMessage ? ' · 최근 갱신 실패' : ''
+                  }`
+                : '미연동'}
           </span>
 
           <span className={`badge ${ferryStatus?.linked ? 'badge-teal' : 'badge-neutral'}`}>
             <Ship size={12} /> 여객선:{' '}
-            {ferryStatus?.linked
-              ? `${briefing.ferryTimelineItems.length}편${
-                  briefing.disruptedFerries.length > 0
-                    ? ` (통제·결항 ${briefing.disruptedFerries.length})`
-                    : ''
-                } · ${ferryFresh.timeLabel} (${ferryFresh.elapsedLabel})${
-                  ferryStatus.errorMessage ? ' · 최근 갱신 실패' : ''
-                }`
-              : '미연동'}
+            {snapshotLoading
+              ? '확인 중...'
+              : ferryStatus?.linked
+                ? `${briefing.ferryTimelineItems.length}편${
+                    briefing.disruptedFerries.length > 0
+                      ? ` (통제·결항 ${briefing.disruptedFerries.length})`
+                      : ''
+                  } · ${ferryFresh.timeLabel} (${ferryFresh.elapsedLabel})${
+                    ferryStatus.errorMessage ? ' · 최근 갱신 실패' : ''
+                  }`
+                : '미연동'}
           </span>
 
           <span className={`badge ${tideCurrentStatus?.linked ? 'badge-blue' : 'badge-neutral'}`}>
             <Anchor size={12} /> 조석·조류:{' '}
-            {tideCurrentStatus?.linked
-              ? `${tideFresh.timeLabel} (${tideFresh.elapsedLabel})${
-                  tideCurrentStatus.errorMessage ? ' · 최근 갱신 실패' : ''
-                }`
-              : '미연동'}
+            {snapshotLoading
+              ? '확인 중...'
+              : tideCurrentStatus?.linked
+                ? `${tideFresh.timeLabel} (${tideFresh.elapsedLabel})${
+                    tideCurrentStatus.errorMessage ? ' · 최근 갱신 실패' : ''
+                  }`
+                : '미연동'}
           </span>
         </div>
 

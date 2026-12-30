@@ -1,42 +1,15 @@
-import {
-  commitFileToDataBranch,
-  loadLatestSnapshot,
-  runAutoSyncCycle,
-} from '../lib/vtsSyncCore.js';
+import { loadLatestSnapshot } from '../lib/vtsSyncCore.js';
 
 export default async function handler(_req, res) {
   try {
+    // Always return the latest data-live snapshot immediately (< 0.3s) without blocking
+    // on slow upstream government APIs. 30-min unattended refresh runs via GitHub Actions,
+    // and on-demand manual refresh runs via POST /api/sync/auto.
     const { snapshot, source } = await loadLatestSnapshot(process.env);
-    const { snapshot: freshSnapshot, backupPayload, changed } = await runAutoSyncCycle({
-      snapshot,
-      force: false,
-      env: process.env,
-    });
 
-    if (changed && (process.env.GITHUB_DATA_TOKEN || '').trim()) {
-      try {
-        if (backupPayload) {
-          await commitFileToDataBranch({
-            filePath: 'backup_prev.json',
-            contentObj: backupPayload,
-            message: `chore(data): pre-merge backup_prev (${new Date().toISOString()})`,
-            env: process.env,
-          });
-        }
-        await commitFileToDataBranch({
-          filePath: 'liveSnapshot.json',
-          contentObj: freshSnapshot,
-          message: `chore(data): auto-sync snapshot (${new Date().toISOString()})`,
-          env: process.env,
-        });
-      } catch {
-        // Non-fatal: still return updated snapshot cleanly
-      }
-    }
-
-    res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=1800');
+    res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
     res.status(200).json({
-      ...freshSnapshot,
+      ...snapshot,
       _dataSource: source,
       _serverPersistenceConfigured: Boolean((process.env.GITHUB_DATA_TOKEN || '').trim()),
       _adminSecretConfigured: Boolean((process.env.ADMIN_ACTION_SECRET || '').trim()),
