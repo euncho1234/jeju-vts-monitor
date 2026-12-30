@@ -168,7 +168,9 @@ export function TodayDutyTab({
     if (
       line.startsWith('[위험화물 감시]') ||
       line.startsWith('[기상·특보]') ||
-      line.startsWith('[조류·조석]')
+      line.startsWith('[조류·조석]') ||
+      line.startsWith('[내일 혼잡 대비') ||
+      line.startsWith('[내일 사전 신고]')
     ) {
       return 'warning';
     }
@@ -254,6 +256,26 @@ export function TodayDutyTab({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          {/* 1-Tap Today / Tomorrow Quick Switcher */}
+          <div className="segmented" role="group" aria-label="오늘·내일 당직 전환">
+            <button
+              id="btn-duty-today"
+              type="button"
+              className={briefing.dutyDate === briefing.todayKst ? 'active' : ''}
+              onClick={() => onChangeDate(briefing.todayKst)}
+            >
+              오늘 ({briefing.todayKst.slice(5)})
+            </button>
+            <button
+              id="btn-duty-tomorrow"
+              type="button"
+              className={briefing.dutyDate === briefing.tomorrowKst ? 'active' : ''}
+              onClick={() => onChangeDate(briefing.tomorrowKst)}
+            >
+              내일 대비 ({briefing.tomorrowKst.slice(5)})
+            </button>
+          </div>
+
           <div className="segmented" role="group" aria-label="항만 선택">
             <button
               type="button"
@@ -305,9 +327,13 @@ export function TodayDutyTab({
             value={briefing.dutyDate}
             onChange={(e) => onChangeDate(e.target.value)}
           >
-            {briefing.availableDates.slice(0, 30).map((d) => (
+            {briefing.availableDates.slice(0, 32).map((d) => (
               <option key={d} value={d}>
-                {d === briefing.todayKst ? `${d} (오늘)` : d}
+                {d === briefing.tomorrowKst
+                  ? `${d} (내일 대비)`
+                  : d === briefing.todayKst
+                    ? `${d} (오늘)`
+                    : d}
               </option>
             ))}
           </select>
@@ -502,20 +528,25 @@ export function TodayDutyTab({
         </section>
       )}
 
-      {/* 1. Core 10-Second Duty Judgments (3~5 actionable sentences) */}
+      {/* 1. Core 10-Second Duty Judgments (Today or Tomorrow Preparation) */}
       <section className="panel" aria-label="핵심 당직 판단">
         <div className="panel-header">
           <div>
             <h2 className="panel-title">
-              당직 핵심 판단 · {briefing.dutyDate} ({briefing.shiftLabel})
+              {briefing.isTomorrowMode
+                ? `내일 당직 대비 · ${briefing.dutyDate} (${briefing.tomorrowPrep?.weekdayLabel || ''}요일 · ${briefing.shiftLabel})`
+                : `당직 핵심 판단 · ${briefing.dutyDate} (${briefing.shiftLabel})`}
             </h2>
             <p className="panel-subtitle">
-              {portLabel} 기준 · 다음 교대({briefing.nextShiftLabel})까지 즉시 확인할 사항을 문장으로 요약합니다
+              {briefing.isTomorrowMode
+                ? `${portLabel} 기준 · 내일 사전 신고·해상예보·예비특보·조석/조류 및 과거 동일 요일 실데이터 패턴을 결합해 미리 대비합니다`
+                : `${portLabel} 기준 · 다음 교대(${briefing.nextShiftLabel})까지 즉시 확인할 사항을 문장으로 요약합니다`}
             </p>
           </div>
           <span className="badge badge-neutral tabular">
-            화물·통항 {briefing.timelineItems.length}척 · 위험화물 {briefing.hazmatToday.length}척 · 예외{' '}
-            {briefing.exceptions.length}건
+            {briefing.isTomorrowMode
+              ? `사전 신고 ${briefing.timelineItems.length}척 · 위험화물 ${briefing.hazmatToday.length}척 · 이월 정박 ${briefing.tomorrowPrep?.carryoverWaitingVessels.length || 0}척`
+              : `화물·통항 ${briefing.timelineItems.length}척 · 위험화물 ${briefing.hazmatToday.length}척 · 예외 ${briefing.exceptions.length}건`}
           </span>
         </div>
         <div className="panel-body">
@@ -551,6 +582,117 @@ export function TodayDutyTab({
           </ul>
         </div>
       </section>
+
+      {/* Tomorrow Preparation Detail Panel (Only visible when viewing tomorrow +1d) */}
+      {briefing.isTomorrowMode && briefing.tomorrowPrep && (
+        <section className="panel" aria-label="내일 당직 대비 예보 및 혼잡 패턴">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title">
+                내일({briefing.dutyDate} · {briefing.tomorrowPrep.weekdayLabel}요일) 해상예보 · 조석/조류 · 과거 혼잡 패턴
+              </h2>
+              <p className="panel-subtitle">
+                Port-MIS 사전 신고는 입항 전 접수 시 30분마다 자동 반영되며, 신고 전에는 공식 예보와 과거 동일 요일 실데이터로 대비합니다
+              </p>
+            </div>
+            <span className="badge badge-blue">내일 당직 대비 모드</span>
+          </div>
+          <div className="panel-body stack-lg" style={{ gap: '14px' }}>
+            <div className="spec-grid">
+              {/* 1) Tomorrow 5-zone sea forecast */}
+              <div className="spec-cell">
+                <div className="spec-cell-label">내일 5개 해역 해상예보 (Open-Meteo)</div>
+                {briefing.tomorrowPrep.zoneForecasts.length === 0 ? (
+                  <div className="spec-cell-value" style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
+                    3일 해상예보 수집 대기 중 (즉시 갱신 시 반영)
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', fontSize: '12px' }}>
+                    {briefing.tomorrowPrep.zoneForecasts.map((z) => {
+                      const isBad = z.waveHeightMax >= 2.0 || z.windSpeedMax >= 14.0;
+                      return (
+                        <div key={z.zoneId} className="tabular" style={{ color: isBad ? 'var(--alert-red)' : undefined, fontWeight: isBad ? 700 : 500 }}>
+                          • {z.zoneName}: 파고 {z.waveHeightMax}m · 풍속 {z.windSpeedMax}m/s (돌풍 {z.windGustsMax}m/s)
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* 2) Tomorrow official KHOA tides & max current */}
+              <div className="spec-cell">
+                <div className="spec-cell-label">내일 공식 조석·조류 예보 (국립해양조사원)</div>
+                {briefing.tomorrowPrep.dayTides.length === 0 && !briefing.tomorrowPrep.maxCurrent ? (
+                  <div className="spec-cell-value" style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
+                    내일 조석·조류 예보 미수신 (6시간 주기 자동 갱신)
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', fontSize: '12px' }}>
+                    {briefing.tomorrowPrep.dayTides.slice(0, 6).map((t, i) => (
+                      <div key={`${t.port}-${t.time}-${i}`} className="tabular">
+                        • {t.port}항 <strong>{t.extremeType}</strong> {t.time.slice(11, 16)} ({t.levelCm}cm)
+                      </div>
+                    ))}
+                    {briefing.tomorrowPrep.maxCurrent && (
+                      <div className="tabular" style={{ marginTop: '2px', fontWeight: 700 }}>
+                        • 최대 조류: {briefing.tomorrowPrep.maxCurrent.port}항{' '}
+                        {briefing.tomorrowPrep.maxCurrent.time.slice(11, 16)}{' '}
+                        {briefing.tomorrowPrep.maxCurrent.speedKnots}kn (
+                        {briefing.tomorrowPrep.maxCurrent.direction})
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 3) Historical same-weekday congestion hours */}
+              <div className="spec-cell">
+                <div className="spec-cell-label">
+                  과거 {briefing.tomorrowPrep.weekdayLabel}요일 집중 혼잡 시간대 [추정치]
+                </div>
+                {briefing.tomorrowPrep.historicalPeakHours.length === 0 ? (
+                  <div className="spec-cell-value" style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
+                    동일 요일 과거 표본 부족
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '12.5px' }}>
+                    <div className="tabular">
+                      표본 {briefing.tomorrowPrep.historicalDowSampleDays}일 · 일평균{' '}
+                      <strong>{briefing.tomorrowPrep.historicalDowAvgCalls}척</strong>
+                    </div>
+                    {briefing.tomorrowPrep.historicalPeakHours.map((p, idx) => (
+                      <div key={p.hour} className="tabular">
+                        {idx + 1}순위: <strong>{String(p.hour).padStart(2, '0')}시</strong> (누적 {p.count}척 · 일평균 {p.avgVolumeRt.toLocaleString()} R/T)
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* 4) Today carryover anchorage/waiting vessels */}
+              <div className="spec-cell">
+                <div className="spec-cell-label">
+                  오늘({briefing.todayKst}) 정박·미출항 이월 선박 ({briefing.tomorrowPrep.carryoverWaitingVessels.length}척)
+                </div>
+                {briefing.tomorrowPrep.carryoverWaitingVessels.length === 0 ? (
+                  <div className="spec-cell-value" style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
+                    이월 대기 선박 없음
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '4px' }}>
+                    {briefing.tomorrowPrep.carryoverWaitingVessels.slice(0, 6).map((w, i) => (
+                      <span key={`${w.clsgn}-${i}`} className="badge badge-neutral">
+                        {w.name} ({w.berth})
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* 2. Exception-Only Warning Cards with 1-Tap Useful / False Positive Feedback [Section 4] */}
       <section aria-label="예외 경고 목록">

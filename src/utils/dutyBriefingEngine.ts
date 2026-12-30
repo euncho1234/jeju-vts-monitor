@@ -254,9 +254,32 @@ export interface TideCurrentAdvisory {
   evidence: string[];
 }
 
+export interface WeatherForecastDailyItem {
+  date: string;
+  zoneId: string;
+  zoneName: string;
+  waveHeightMax: number;
+  windSpeedMax: number;
+  windGustsMax: number;
+}
+
+export interface TomorrowPrepSummary {
+  weekdayLabel: string;
+  preReportedCount: number;
+  carryoverWaitingVessels: Array<{ name: string; clsgn: string; berth: string; arrival: string }>;
+  historicalDowSampleDays: number;
+  historicalDowAvgCalls: number;
+  historicalPeakHours: Array<{ hour: number; count: number; avgVolumeRt: number }>;
+  zoneForecasts: WeatherForecastDailyItem[];
+  dayTides: TideExtremeItem[];
+  maxCurrent: CurrentForecastItem | null;
+}
+
 export interface DutyBriefingData {
   dutyDate: string;
   todayKst: string;
+  tomorrowKst: string;
+  isTomorrowMode: boolean;
   isLatestFallback: boolean;
   availableDates: string[];
   shift: ShiftWindow;
@@ -272,12 +295,13 @@ export interface DutyBriefingData {
   exceptions: DutyExceptionAlert[];
   judgments: string[];
   surgeEstimate: PostStormSurgeEstimate;
+  tomorrowPrep?: TomorrowPrepSummary;
   weatherOneLiner: string;
   weatherIsAlert: boolean;
 }
 
-export function getKstTodayDateString(now: Date = new Date()): string {
-  const kstMs = now.getTime() + 9 * 60 * 60 * 1000;
+export function getKstTodayDateString(now: Date = new Date(), offsetDays = 0): string {
+  const kstMs = now.getTime() + 9 * 60 * 60 * 1000 + offsetDays * 86400000;
   return new Date(kstMs).toISOString().slice(0, 10);
 }
 
@@ -598,6 +622,7 @@ export function buildDutyBriefing(params: {
   scopedVoyages: VesselVoyageRecord[];
   profiles: VesselProfile[];
   weatherDaily: MarineWeatherDaily[];
+  weatherForecastDaily?: WeatherForecastDailyItem[];
   liveSeaConditions: Array<{ zoneId: string; zoneName: string; waveHeight: number; windSpeed: number; time: string }>;
   kmaWarningStatus?: KmaWarningStatus;
   ferryStatus?: FerryStatus;
@@ -615,6 +640,7 @@ export function buildDutyBriefing(params: {
     scopedVoyages,
     profiles,
     weatherDaily,
+    weatherForecastDaily = [],
     liveSeaConditions,
     kmaWarningStatus,
     ferryStatus,
@@ -631,24 +657,27 @@ export function buildDutyBriefing(params: {
   const longStayLimit = thresholds?.longStayHours ?? 120;
   const largeCargoLimit = thresholds?.largeCargoRt ?? 15000;
 
-  const todayKst = getKstTodayDateString(now);
+  const todayKst = getKstTodayDateString(now, 0);
+  const tomorrowKst = getKstTodayDateString(now, 1);
 
-  const availableDates = Array.from(
-    new Set(
-      scopedVoyages
-        .map((v) => (v.aprtfEtryptDt || '').slice(0, 10))
-        .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)),
-    ),
-  ).sort((a, b) => b.localeCompare(a));
+  const voyageDates = scopedVoyages
+    .map((v) => (v.aprtfEtryptDt || '').slice(0, 10))
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
 
+  const availableDates = Array.from(new Set([tomorrowKst, todayKst, ...voyageDates])).sort((a, b) =>
+    b.localeCompare(a),
+  );
+
+  const hasTodayVoyages = voyageDates.includes(todayKst);
   const dutyDate =
     requestedDate && availableDates.includes(requestedDate)
       ? requestedDate
-      : availableDates.includes(todayKst)
+      : hasTodayVoyages
         ? todayKst
-        : availableDates[0] || todayKst;
+        : voyageDates.sort((a, b) => b.localeCompare(a))[0] || todayKst;
 
-  const isLatestFallback = dutyDate !== todayKst;
+  const isTomorrowMode = dutyDate > todayKst;
+  const isLatestFallback = !isTomorrowMode && dutyDate !== todayKst;
   const shiftLabel =
     shift === 'day' ? '주간 당직(08~18시)' : shift === 'night' ? '야간 당직(18~08시)' : '전일(24시간)';
   const nextShiftLabel =
@@ -1009,64 +1038,255 @@ export function buildDutyBriefing(params: {
     });
   }
 
+  // Compute Tomorrow Duty Preparation Summary when viewing tomorrow (+1d)
+  const DOW_KO = ['일', '월', '화', '수', '목', '금', '토'];
+  let tomorrowPrep: TomorrowPrepSummary | undefined = undefined;
+  let effectiveWeatherOneLiner = weatherOneLiner;
+  let effectiveWeatherIsAlert = weatherIsAlert;
+
+  if (isTomorrowMode) {
+    const targetDow = new Date(`${dutyDate}T12:00:00+09:00`).getDay();
+    const weekdayLabel = DOW_KO[targetDow] || '';
+
+    // 1) Historical same-weekday pattern from real Port-MIS voyages (< todayKst)
+    const dowDateSet = new Set<string>();
+    const hourBuckets = Array.from({ length: 24 }, (_, hour) => ({
+      hour,
+      count: 0,
+      volume: 0,
+    }));
+    let dowTotalCalls = 0;
+    for (const v of scopedVoyages) {
+      const dt = (v.aprtfEtryptDt || '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dt) || dt >= dutyDate) continue;
+      const d = new Date(`${dt}T12:00:00+09:00`).getDay();
+      if (d !== targetDow) continue;
+      dowDateSet.add(dt);
+      dowTotalCalls += 1;
+      const h = extractHourNum(v.aprtfEtryptDt);
+      if (h !== null && h >= 0 && h < 24) {
+        hourBuckets[h].count += 1;
+        hourBuckets[h].volume += Number(v.cargoVolume || 0);
+      }
+    }
+    const historicalDowSampleDays = dowDateSet.size;
+    const historicalDowAvgCalls =
+      historicalDowSampleDays > 0
+        ? Math.round((dowTotalCalls / historicalDowSampleDays) * 10) / 10
+        : 0;
+    const historicalPeakHours = hourBuckets
+      .filter((b) => b.count > 0)
+      .sort((a, b) => b.count - a.count || b.volume - a.volume)
+      .slice(0, 3)
+      .map((b) => ({
+        hour: b.hour,
+        count: b.count,
+        avgVolumeRt:
+          historicalDowSampleDays > 0 ? Math.round(b.volume / historicalDowSampleDays) : 0,
+      }));
+
+    // 2) Carryover waiting / anchorage vessels from todayKst
+    const carryoverWaitingVessels = scopedVoyages
+      .filter(
+        (v) =>
+          (v.aprtfEtryptDt || '').slice(0, 10) === todayKst &&
+          (v.berth.includes('정박지') || !v.tkoffDt),
+      )
+      .map((v) => ({
+        name: v.vsslNm,
+        clsgn: v.clsgn,
+        berth: v.berth || '선석 미확인',
+        arrival: extractHhMm(v.aprtfEtryptDt),
+      }));
+
+    // 3) Official Open-Meteo tomorrow 5-zone marine & wind forecasts
+    const zoneForecasts = weatherForecastDaily.filter((f) => f.date === dutyDate);
+    if (zoneForecasts.length > 0) {
+      const worstWave = zoneForecasts.reduce((a, b) =>
+        b.waveHeightMax > a.waveHeightMax ? b : a,
+      );
+      const worstWind = zoneForecasts.reduce((a, b) =>
+        b.windSpeedMax > a.windSpeedMax ? b : a,
+      );
+      const isTomorrowWxAlert =
+        worstWave.waveHeightMax >= waveThreshold || worstWind.windSpeedMax >= windThreshold;
+      effectiveWeatherIsAlert = effectiveWeatherIsAlert || isTomorrowWxAlert;
+      effectiveWeatherOneLiner = `[내일 해상예보] 최대 파고 ${worstWave.zoneName} ${worstWave.waveHeightMax}m · 최대 풍속 ${worstWind.zoneName} ${worstWind.windSpeedMax}m/s(돌풍 ${worstWind.windGustsMax}m/s) (${
+        isTomorrowWxAlert ? '악기상 기준 초과 예상' : '운항 양호 예상'
+      }) · ${kmaTag}`;
+    }
+
+    // 4) Official KHOA tomorrow tide & tidal current forecasts
+    const dayTides = (tideCurrentStatus?.tides || []).filter(
+      (t) => t.time.startsWith(dutyDate) && (portFilter === 'ALL' || t.port === portFilter),
+    );
+    const dayCurrents = (tideCurrentStatus?.currents || []).filter(
+      (c) => c.time.startsWith(dutyDate) && (portFilter === 'ALL' || c.port === portFilter),
+    );
+    const maxCurrent =
+      dayCurrents.length > 0
+        ? dayCurrents.reduce((a, b) => (b.speedKnots > a.speedKnots ? b : a))
+        : null;
+
+    tomorrowPrep = {
+      weekdayLabel,
+      preReportedCount: timelineItems.length,
+      carryoverWaitingVessels,
+      historicalDowSampleDays,
+      historicalDowAvgCalls,
+      historicalPeakHours,
+      zoneForecasts,
+      dayTides,
+      maxCurrent,
+    };
+  }
+
   // Generate 3~5 actionable Korean judgment sentences
   const judgments: string[] = [];
 
-  if (berthOverlaps.length > 0) {
-    const ov = berthOverlaps[0];
-    judgments.push(
-      `[즉시 확인] ${ov.port}항 ${ov.berth}에서 ${ov.vesselA.name}과 ${ov.vesselB.name}의 점유 시간이 ${ov.startTime}~${ov.endTime}(${ov.overlapMinutes}분) 겹칩니다 — 접·이안 순서 확인이 필요합니다.`,
-    );
-  }
+  if (isTomorrowMode && tomorrowPrep) {
+    // Tomorrow preparation judgments (official forecasts + pre-reports + historical same-weekday evidence)
+    if (tomorrowPrep.preReportedCount > 0) {
+      judgments.push(
+        `[내일 사전 신고] ${dutyDate}(${tomorrowPrep.weekdayLabel}) Port-MIS 사전 입항 신고 ${tomorrowPrep.preReportedCount}척(위험화물선 ${hazmatToday.length}척) 확인${
+          simultaneousEntries.length > 0
+            ? ` — ${simultaneousEntries[0].windowStart}~${simultaneousEntries[0].windowEnd} 동시 진입 대비 필요`
+            : ' — 추가 입항 신고 시 30분 주기로 자동 반영됩니다.'
+        }`,
+      );
+    } else if (tomorrowPrep.historicalPeakHours.length > 0) {
+      const peakStr = tomorrowPrep.historicalPeakHours
+        .map((p) => `${String(p.hour).padStart(2, '0')}시(${p.count}척)`)
+        .join(' · ');
+      judgments.push(
+        `[내일 혼잡 대비 · 과거 패턴] ${dutyDate}(${tomorrowPrep.weekdayLabel}) Port-MIS 사전 신고 0척(미신고) — 과거 ${tomorrowPrep.weekdayLabel}요일 ${tomorrowPrep.historicalDowSampleDays}일 실데이터 기준 일평균 ${tomorrowPrep.historicalDowAvgCalls}척, 집중 시간대 ${peakStr} 대비 권장 [추정치]`,
+      );
+    } else {
+      judgments.push(
+        `[내일 사전 신고] ${dutyDate}(${tomorrowPrep.weekdayLabel}) 현재 Port-MIS 사전 입항 신고가 아직 없습니다 (입항 신고 접수 시 30분마다 자동 반영).`,
+      );
+    }
 
-  if (disruptedFerries.length > 0) {
-    judgments.push(
-      `[여객선 통제] 제주권 연안여객선 ${disruptedFerries.length}편(${disruptedFerries
-        .map((f) => `${f.vesselName}·${f.statusName}`)
-        .slice(0, 3)
-        .join(', ')})이 운항 통제·결항·지연 상태입니다 — 통제 해제 시 여객·화물 동시 출입 혼잡을 대비하세요.`,
-    );
-  }
+    if (tomorrowPrep.zoneForecasts.length > 0 || kmaActive || kmaPrelim) {
+      const worstWind = tomorrowPrep.zoneForecasts.length
+        ? tomorrowPrep.zoneForecasts.reduce((a, b) => (b.windSpeedMax > a.windSpeedMax ? b : a))
+        : null;
+      const worstWave = tomorrowPrep.zoneForecasts.length
+        ? tomorrowPrep.zoneForecasts.reduce((a, b) => (b.waveHeightMax > a.waveHeightMax ? b : a))
+        : null;
+      const isAlertWx =
+        kmaActive ||
+        kmaPrelim ||
+        (worstWave && worstWave.waveHeightMax >= waveThreshold) ||
+        (worstWind && worstWind.windSpeedMax >= windThreshold);
+      judgments.push(
+        `${isAlertWx ? '[기상·특보]' : '[해양 기상]'} ${dutyDate} 예보: ${
+          worstWave && worstWind
+            ? `최대 파고 ${worstWave.waveHeightMax}m(${worstWave.zoneName}) · 최대 풍속 ${worstWind.windSpeedMax}m/s(돌풍 ${worstWind.windGustsMax}m/s)`
+            : '해상예보 확인 중'
+        }${
+          kmaLinked && (kmaActive || kmaPrelim)
+            ? ` · 기상청 ${kmaWarningStatus?.state}: ${kmaWarningStatus?.rawSummary}`
+            : ''
+        }`,
+      );
+    }
 
-  if (simultaneousEntries.length > 0) {
-    const s = simultaneousEntries[0];
-    judgments.push(
-      `[집중 관제] ${dutyDate} ${s.windowStart}~${s.windowEnd} ${s.port}항에 ${s.vesselCount}척(${s.totalCargoRt.toLocaleString()} R/T)이 동시 진입합니다(${s.berths.slice(0, 3).join('·') || '부두 미확인'}) — 진입 항로 주변 통항선 집중 관제가 필요합니다.`,
-    );
+    if (tomorrowPrep.carryoverWaitingVessels.length > 0) {
+      judgments.push(
+        `[정박·이월 대비] 오늘(${todayKst}) 정박지 투묘·출항 미확인 선박 ${tomorrowPrep.carryoverWaitingVessels.length}척(${tomorrowPrep.carryoverWaitingVessels
+          .slice(0, 3)
+          .map((w) => `${w.name}·${w.berth}`)
+          .join(', ')})이 내일 입항·이안할 수 있으므로 선석 배정을 미리 확인하세요.`,
+      );
+    }
+
+    if (tomorrowPrep.dayTides.length > 0 || tomorrowPrep.maxCurrent) {
+      const lowTide = tomorrowPrep.dayTides
+        .filter((t) => t.extremeType === '저조')
+        .sort((a, b) => a.levelCm - b.levelCm)[0];
+      const crnt = tomorrowPrep.maxCurrent;
+      judgments.push(
+        `[조류·조석] ${dutyDate} 공식 예보: ${
+          lowTide
+            ? `최저조 ${lowTide.port}항 ${lowTide.time.slice(11, 16)}(${lowTide.levelCm}cm)`
+            : '저조 미확인'
+        }${
+          crnt
+            ? ` · 최대 조류 ${crnt.port}항 ${crnt.time.slice(11, 16)} ${crnt.speedKnots}kn(${crnt.direction})${
+                crnt.speedKnots >= 1.5 ? ' — 강조류 압류 주의' : ''
+              }`
+            : ''
+        }`,
+      );
+    }
+
+    if (ferryTimelineItems.length > 0) {
+      judgments.push(
+        `[내일 여객선] 제주권 연안여객선 ${ferryTimelineItems.length}편 운항 예정${
+          disruptedFerries.length > 0 ? ` (통제·결항 ${disruptedFerries.length}편)` : ''
+        }이 확인되었습니다.`,
+      );
+    }
   } else {
-    judgments.push(
-      `[통항 흐름] ${dutyDate} 기준 90분 이내 3척 이상 동시 진입 구간은 감지되지 않았습니다 (총 ${timelineItems.length}척 활동).`,
-    );
-  }
+    if (berthOverlaps.length > 0) {
+      const ov = berthOverlaps[0];
+      judgments.push(
+        `[즉시 확인] ${ov.port}항 ${ov.berth}에서 ${ov.vesselA.name}과 ${ov.vesselB.name}의 점유 시간이 ${ov.startTime}~${ov.endTime}(${ov.overlapMinutes}분) 겹칩니다 — 접·이안 순서 확인이 필요합니다.`,
+      );
+    }
 
-  if (hazmatToday.length > 0) {
-    const berthSet = Array.from(
-      new Set(hazmatToday.map((h) => `${h.voyage.prtAgNm} ${h.voyage.berth || '미확인'}`)),
-    ).slice(0, 3);
-    judgments.push(
-      `[위험화물 감시] 위험화물운반선 ${hazmatToday.length}척(${hazmatToday.map((h) => h.voyage.vsslNm).slice(0, 3).join('·')}${hazmatToday.length > 3 ? ' 외' : ''})이 ${berthSet.join(', ')} 구역에 출입합니다${nightHazmat.length > 0 ? ` — 야간·새벽 ${nightHazmat.length}척 특별 감시 필요` : ''}.`,
-    );
-  } else {
-    judgments.push(`[위험화물 감시] ${dutyDate} 기준 확인된 위험화물운반선 입출항은 없습니다.`);
-  }
+    if (disruptedFerries.length > 0) {
+      judgments.push(
+        `[여객선 통제] 제주권 연안여객선 ${disruptedFerries.length}편(${disruptedFerries
+          .map((f) => `${f.vesselName}·${f.statusName}`)
+          .slice(0, 3)
+          .join(', ')})이 운항 통제·결항·지연 상태입니다 — 통제 해제 시 여객·화물 동시 출입 혼잡을 대비하세요.`,
+      );
+    }
 
-  if (tideCurrentAdvisories.length > 0) {
-    judgments.push(`[조류·조석] ${tideCurrentAdvisories[0].headline}`);
-  } else if (surgeEstimate.active) {
-    judgments.push(`[기상·특보] ${surgeEstimate.headline}`);
-  } else {
-    judgments.push(`[해양 기상] ${weatherOneLiner}`);
-  }
+    if (simultaneousEntries.length > 0) {
+      const s = simultaneousEntries[0];
+      judgments.push(
+        `[집중 관제] ${dutyDate} ${s.windowStart}~${s.windowEnd} ${s.port}항에 ${s.vesselCount}척(${s.totalCargoRt.toLocaleString()} R/T)이 동시 진입합니다(${s.berths.slice(0, 3).join('·') || '부두 미확인'}) — 진입 항로 주변 통항선 집중 관제가 필요합니다.`,
+      );
+    } else {
+      judgments.push(
+        `[통항 흐름] ${dutyDate} 기준 90분 이내 3척 이상 동시 진입 구간은 감지되지 않았습니다 (총 ${timelineItems.length}척 활동).`,
+      );
+    }
 
-  if (waitingVessels.length > 0 && judgments.length < 5) {
-    judgments.push(
-      `[정박·미출항] 현재 정박지 투묘 또는 출항 시각 미확인 선박 ${waitingVessels.length}척(${waitingVessels.map((w) => `${w.name}·${w.berth}`).slice(0, 2).join(', ')})이 있어 다음 교대(${nextShiftLabel}) 이동 여부를 확인해야 합니다.`,
-    );
+    if (hazmatToday.length > 0) {
+      const berthSet = Array.from(
+        new Set(hazmatToday.map((h) => `${h.voyage.prtAgNm} ${h.voyage.berth || '미확인'}`)),
+      ).slice(0, 3);
+      judgments.push(
+        `[위험화물 감시] 위험화물운반선 ${hazmatToday.length}척(${hazmatToday.map((h) => h.voyage.vsslNm).slice(0, 3).join('·')}${hazmatToday.length > 3 ? ' 외' : ''})이 ${berthSet.join(', ')} 구역에 출입합니다${nightHazmat.length > 0 ? ` — 야간·새벽 ${nightHazmat.length}척 특별 감시 필요` : ''}.`,
+      );
+    } else {
+      judgments.push(`[위험화물 감시] ${dutyDate} 기준 확인된 위험화물운반선 입출항은 없습니다.`);
+    }
+
+    if (tideCurrentAdvisories.length > 0) {
+      judgments.push(`[조류·조석] ${tideCurrentAdvisories[0].headline}`);
+    } else if (surgeEstimate.active) {
+      judgments.push(`[기상·특보] ${surgeEstimate.headline}`);
+    } else {
+      judgments.push(`[해양 기상] ${effectiveWeatherOneLiner}`);
+    }
+
+    if (waitingVessels.length > 0 && judgments.length < 5) {
+      judgments.push(
+        `[정박·미출항] 현재 정박지 투묘 또는 출항 시각 미확인 선박 ${waitingVessels.length}척(${waitingVessels.map((w) => `${w.name}·${w.berth}`).slice(0, 2).join(', ')})이 있어 다음 교대(${nextShiftLabel}) 이동 여부를 확인해야 합니다.`,
+      );
+    }
   }
 
   return {
     dutyDate,
     todayKst,
+    tomorrowKst,
+    isTomorrowMode,
     isLatestFallback,
     availableDates,
     shift,
@@ -1082,7 +1302,8 @@ export function buildDutyBriefing(params: {
     exceptions,
     judgments: judgments.slice(0, 5),
     surgeEstimate,
-    weatherOneLiner,
-    weatherIsAlert,
+    tomorrowPrep,
+    weatherOneLiner: effectiveWeatherOneLiner,
+    weatherIsAlert: effectiveWeatherIsAlert,
   };
 }

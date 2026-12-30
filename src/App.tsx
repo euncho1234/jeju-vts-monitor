@@ -52,6 +52,7 @@ import {
   type SyncLogEntry,
   type ThresholdHistoryEntry,
   type TideCurrentStatus,
+  type WeatherForecastDailyItem,
 } from './utils/dutyBriefingEngine';
 import { DEFAULT_THRESHOLDS } from './utils/thresholdAndAccuracy';
 import type {
@@ -124,6 +125,7 @@ interface ServerSnapshotResponse {
   harborMonthly?: HarborMonthlyStat[];
   cargoMonthly?: CargoMonthlyStat[];
   weatherDaily?: MarineWeatherDaily[];
+  weatherForecastDaily?: WeatherForecastDailyItem[];
   liveSeaConditions?: LiveSeaPoint[];
   weatherUpdatedAt?: string;
   portMisUpdatedAt?: string;
@@ -193,6 +195,7 @@ export function App() {
   const [weatherDaily, setWeatherDaily] = useState<MarineWeatherDaily[]>(
     initialSnapshot.weatherDaily,
   );
+  const [weatherForecastDaily, setWeatherForecastDaily] = useState<WeatherForecastDailyItem[]>([]);
   const [liveSeaConditions, setLiveSeaConditions] = useState<LiveSeaPoint[]>([]);
   const [weatherUpdatedAt, setWeatherUpdatedAt] = useState<string>(
     initialSnapshot.metadata.fetchedAt,
@@ -275,6 +278,9 @@ export function App() {
     if (Array.isArray(data.cargoMonthly)) setCargoMonthly(data.cargoMonthly);
     if (Array.isArray(data.weatherDaily) && data.weatherDaily.length > 0) {
       setWeatherDaily(data.weatherDaily);
+    }
+    if (Array.isArray(data.weatherForecastDaily)) {
+      setWeatherForecastDaily(data.weatherForecastDaily);
     }
     if (Array.isArray(data.liveSeaConditions)) setLiveSeaConditions(data.liveSeaConditions);
     if (data.weatherUpdatedAt) setWeatherUpdatedAt(data.weatherUpdatedAt);
@@ -545,6 +551,7 @@ export function App() {
         scopedVoyages: dutyScopedVoyages,
         profiles: allProfiles,
         weatherDaily,
+        weatherForecastDaily,
         liveSeaConditions,
         kmaWarningStatus,
         ferryStatus,
@@ -561,6 +568,7 @@ export function App() {
       dutyScopedVoyages,
       allProfiles,
       weatherDaily,
+      weatherForecastDaily,
       liveSeaConditions,
       kmaWarningStatus,
       ferryStatus,
